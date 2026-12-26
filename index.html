@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0f4c5c">
 <meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" sizes="512x512" href="icon.png">
 <title>Neurosurgery Ward</title>
 <style>
 *{box-sizing:border-box}
@@ -91,7 +93,7 @@ function alerts(p,d,prev){
   if(num(d.pupR)!==null&&num(d.pupL)!==null&&Math.abs(num(d.pupR)-num(d.pupL))>=1)A.push('Unequal pupils');
   low(d.Na,135,145,'Na');low(d.K,3.5,5,'K');low(d.PLT,100,450,'PLT');low(d.Hb,8,18,'Hb');
   if(num(d.Hb)!==null&&num(prev?.Hb)-num(d.Hb)>=2)A.push('Hb dropped by 2 or more');
-  if(BLEED.test([p.dx,d.radiology].join(' '))){
+  if(BLEED.test([p.dx,...IMG.map(([k])=>d[k])].join(' '))){
     for(const m of meds)if(THIN.test(m))A.push(`${m}: bleeding risk with intracranial haemorrhage, review`);
     const c=String(p.chronic||'').match(new RegExp(THIN.source,'ig'));if(c)A.push(`Chronic ${c.join(', ')}: confirm it is held`);
   }
@@ -108,7 +110,7 @@ function alerts(p,d,prev){
 // A block is one patient: a list of [text, style] lines built from the latest saved record.
 function summary(p,d,date,days=[]){
   const prev=days.filter(x=>x.id<date).sort((a,b)=>b.id.localeCompare(a.id))[0],found=alerts(p,d,prev);
-  const L=[[`${p.name}${p.age?'  ('+p.age+' y)':''}`,'name'],[[p.hospital,p.room,p.senior&&'Senior: '+p.senior].filter(Boolean).join('\u200e  |  \u200e'),'sub']];
+  const L=[[`${p.name}${p.age?'  ('+p.age+' y)':''}`,'name'],[[p.hospital,p.ward,p.room,p.senior&&'Senior: '+p.senior].filter(Boolean).join('\u200e  |  \u200e'),'sub']];
   const head=t=>L.push([t,'head']);
   if(found.length){L.push(['ALERTS ('+found.length+')','old']);for(const a of found)L.push(['• '+a,'old'])}
   const add=(k,v)=>{if(v&&String(v).trim())L.push([k+': '+String(v).trim(),'txt'])};
@@ -129,7 +131,7 @@ function summary(p,d,date,days=[]){
   add('Sensory',d.sensory);add('Sensory level',d.sensLevel);
   add('Cranial nerves',[...CN.filter(n=>d['cn'+n]).map(n=>n+': '+d['cn'+n]),d.cnNote].filter(Boolean).join('; '));
   add('Raised ICP',[...(d.icp||[]),d.icpNote].filter(Boolean).join(', '));
-  head('— INVESTIGATIONS —');add('UOP',d.uop);add('Radiology',d.radiology);
+  head('— INVESTIGATIONS —');add('UOP',d.uop);for(const[k,l]of IMG)add(l,d[k]);
   for(const[g,ks]of Object.entries(LABS)){add(g,ks.filter(k=>d[k]).map(k=>k+' '+d[k]).join(', '));if(g==='CBC')add('Blood products',d.blood)}
   add('Others',d.others);add('Sent for',d.sent);
   head('— TREATMENT & PLAN —');
@@ -207,20 +209,20 @@ function list(){
   let data=[];
   const draw=()=>{
     const q=$('#q').value.trim().toLowerCase(),st=$('#dc').checked?'discharged':'active';
-    const rows=data.filter(p=>p.status===st&&[p.name,p.senior,p.hospital,p.dx].join(' ').toLowerCase().includes(q))
+    const rows=data.filter(p=>p.status===st&&[p.name,p.senior,p.hospital,p.ward,p.dx].join(' ').toLowerCase().includes(q))
       .sort((a,b)=>(a.hospital||'').localeCompare(b.hospital||'')||(a.name||'').localeCompare(b.name||''));
     shown=rows;
-    $('#rows').innerHTML=rows.map(p=>`<div class="card" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small class="flag" style="color:#b23a48;font-weight:700"></small><small dir="auto">${esc(p.dx)}</small><small>${esc(stay(p,today()))}</small>${p.allergies?`<small style="color:#b23a48">Allergy: ${esc(p.allergies)}</small>`:''}<small>${esc(p.hospital)} — ${esc(p.room)}</small><small>Senior: ${esc(p.senior)}</small></div>`).join('')||'<p>No patients.</p>';
+    $('#rows').innerHTML=rows.map(p=>`<div class="card" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small class="flag" style="color:#b23a48;font-weight:700"></small><small dir="auto">${esc(p.dx)}</small><small>${esc(stay(p,today()))}</small>${p.allergies?`<small style="color:#b23a48">Allergy: ${esc(p.allergies)}</small>`:''}<small>${esc([p.hospital,p.ward,p.room].filter(Boolean).join(' — '))}</small><small>Senior: ${esc(p.senior)}</small></div>`).join('')||'<p>No patients.</p>';
     document.querySelectorAll('.card').forEach(c=>{const p=data.find(x=>x.id===c.dataset.id);c.onclick=()=>patient(p);
       store.get(`patients/${p.id}/days`).then(all=>{const r=all.filter(x=>x.id<=today()).sort((a,b)=>b.id.localeCompare(a.id));
         const n=alerts(p,r[0],r[1]).length;if(n)c.querySelector('.flag').textContent=`⚠️ ${n} alert${n>1?'s':''}`}).catch(()=>{})});
   };
   $('#q').oninput=$('#dc').onchange=draw;
   $('#img').onclick=()=>wardImage(shown);
-  unsub.push(store.watch('patients',d=>{data=d;if($('#rows'))draw()}));
+  unsub.push(store.watch('patients',d=>{loadSeniors(d);data=d;if($('#rows'))draw()}));
 }
 
-const BASE=[['allergies','⚠️ Allergies'],['name','Patient name'],['dx','Diagnosis'],['admDate','Admission date'],['opName','Operation'],['opDate','Operation date'],['age','Age'],['senior','Responsible senior'],['hospital','Hospital'],['room','Ward / Bed']];
+const BASE=[['allergies','⚠️ Allergies'],['name','Patient name'],['dx','Diagnosis'],['admDate','Admission date'],['opName','Operation'],['opDate','Operation date'],['age','Age'],['senior','Responsible senior'],['hospital','Hospital'],['ward','Ward'],['room','Bed']];
 const HIST=[['history','Brief history'],['pmh','PMH'],['psh','PSH'],['chronic','Chronic medications'],
   ['otherIssues','Problems belonging to other specialties'],['otherSenior','Admitted under (senior) for those problems'],['recs','Special recommendations for this patient']];
 const ICP=['Headache','Vomiting','Drop in LOC','Papilledema','Pupil changes','CN VI palsy','Cushing triad','Seizure','Bulging fontanelle'];
@@ -237,11 +239,18 @@ const stay=(p,date)=>{const a=dayNo(p.admDate,date),o=dayNo(p.opDate,date);
 const gcsText=d=>d.e&&d.v&&d.m?(d.v==='T'?`${+d.e + +d.m}T`:`${+d.e + +d.v + +d.m}`):'';
 const trend=(days,date)=>days.filter(d=>d.id<=date&&gcsText(d)).sort((a,b)=>a.id.localeCompare(b.id)).slice(-5).map(d=>d.id.slice(8)+'/'+d.id.slice(5,7)+': '+gcsText(d)).join('  →  ');
 const VITALS=['BP','HR','RR','Temp','SpO2'];
-const field=(k,label,val,area)=>k.endsWith('Date')?`<label>${label}</label><input type="date" data-k="${k}" value="${esc(val)}">`:`<label>${label}</label>`+(area?`<textarea data-k="${k}" dir="auto">${esc(val)}</textarea>`:`<input data-k="${k}" dir="auto" value="${esc(val)}">`);
+// Names are typed in Settings and kept in the database, never in this file.
+let SENIORS=(()=>{try{return JSON.parse(localStorage.getItem('seniors'))||[]}catch{return[]}})();
+const loadSeniors=rows=>{const c=rows.find(x=>x.id==='_config');if(c){SENIORS=c.seniors||[];localStorage.setItem('seniors',JSON.stringify(SENIORS))}};
+const HOSPITALS={'م. الصدر':['ط2','ط3','عناية','طوارئ'],'م. النجف':['تجميلية','جراحية','عناية','طوارئ']};
+const IMG=[['ctBrain','CT brain'],['ctSpine','CT spine'],['mriBrain','MRI brain'],['mriSpine','MRI spine'],['radiology','Other imaging']];
+// A value typed before these lists existed stays selectable, so saving never wipes it.
+const pick=(k,label,val,opts)=>`<label>${label}</label>`+sel(k,val,val&&!opts.includes(val)?[val,...opts]:opts);
+const field=(k,label,val,area)=>k==='senior'?pick(k,label,val,SENIORS):k.endsWith('Date')?`<label>${label}</label><input type="date" data-k="${k}" value="${esc(val)}">`:`<label>${label}</label>`+(area?`<textarea data-k="${k}" dir="auto">${esc(val)}</textarea>`:`<input data-k="${k}" dir="auto" value="${esc(val)}">`);
 const sel=(k,val,opts)=>`<select data-k="${k}"><option value="">—</option>${opts.map(o=>`<option ${String(val)===String(o)?'selected':''}>${o}</option>`).join('')}</select>`;
 
 // New day: keep what carries over, never copy yesterday's measurements as today's.
-const carry=d=>d?{radiology:d.radiology,sent:d.sent,meds:(d.meds||[]).filter(m=>!m.stop),
+const carry=d=>d?{...Object.fromEntries(IMG.map(([k])=>[k,d[k]])),sent:d.sent,meds:(d.meds||[]).filter(m=>!m.stop),
   drains:(d.drains||[]).filter(x=>!x.removed).map(x=>({type:x.type,start:x.start})),consults:d.consults||[],todos:(d.todos||[]).filter(t=>!t.done)}:{};
 
 function patient(p,isNew){
@@ -254,7 +263,7 @@ function patient(p,isNew){
   ${isNew?'':'<button class="alt" id="pimg">Summary image</button>'}
   ${isNew?'':`<button class="alt" id="dc">${p.status==='active'?'Discharge patient':'Readmit'}</button>`}
   <div class="save"><button id="save">Save</button></div>`;
-  const drawBase=()=>{$('#base').innerHTML=BASE.map(([k,l])=>field(k,l,p[k])).join('')+HIST.map(([k,l])=>field(k,l,p[k],1)).join('')};
+  const drawBase=()=>{$('#base').innerHTML=BASE.map(([k,l])=>k==='hospital'?pick(k,l,p[k],Object.keys(HOSPITALS)):k==='ward'?pick(k,l,p[k],HOSPITALS[p.hospital]||[]):field(k,l,p[k])).join('')+HIST.map(([k,l])=>field(k,l,p[k],1)).join('')};
   const flags=()=>{const prev=days.filter(d=>d.id<date).sort((a,b)=>b.id.localeCompare(a.id))[0],f=alerts(p,day,prev);
     $('#flags').innerHTML=f.length?`<div class="warn ltr" style="background:#fde2e4;color:#8d1c2b"><b>⚠️ Alerts (${f.length})</b>${f.map(x=>`<div dir="auto">• ${esc(x)}</div>`).join('')}</div>`:''};
   const drawDay=()=>{
@@ -266,7 +275,7 @@ function patient(p,isNew){
     <div class="warn" style="background:#e0f0f4">${esc(stay(p,date))||'Add admission / operation dates above'}<br><span class="ltr">GCS trend (saved): ${esc(trend(days,date))||'—'}</span></div>
     <section><h2>To-do</h2><div id="todos"></div><button class="alt" id="addTodo">+ Task</button></section>
     <section><h2>Vital signs</h2><div class="grid ltr">${VITALS.map(k=>`<div><label>${k}</label><input data-k="${k}" value="${esc(day[k])}"></div>`).join('')}</div></section>
-    <section><h2>Radiology</h2>${field('radiology','',day.radiology,1)}</section>
+    <section><h2>Radiology</h2>${IMG.map(([k,l])=>field(k,l,day[k],1)).join('')}</section>
     <section><h2>GCS <span id="gcs"></span></h2><div class="grid ltr">
       <div><label>E</label>${sel('e',day.e,[4,3,2,1])}</div>
       <div><label>V</label>${sel('v',day.v,[5,4,3,2,1,'T'])}</div>
@@ -321,7 +330,7 @@ function patient(p,isNew){
   const changed=()=>{$('#alert').innerHTML='<div class="warn">⚠️ Someone else edited this patient while you were typing. Go back and reopen before saving, or you will overwrite their changes.</div>'};
   drawBase();drawDay();flags();
   for(const ev of ['input','change','click'])$('#main')['on'+ev]=()=>setTimeout(()=>$('#flags')&&flags());
-  $('#base').oninput=e=>{p[e.target.dataset.k]=e.target.value;dirtyP=true};
+  $('#base').oninput=e=>{const k=e.target.dataset.k;p[k]=e.target.value;dirtyP=true;if(k==='hospital'){p.ward='';drawBase()}};
   $('#day').oninput=e=>{const t=e.target;
     if(t.dataset.k){day[t.dataset.k]=t.value;dirtyD=true;total()}
     else if(t.dataset.icp){day.icp=[...document.querySelectorAll('[data-icp]:checked')].map(x=>x.dataset.icp);dirtyD=true}};
@@ -353,8 +362,12 @@ function patient(p,isNew){
 function settings(){
   clear();header('Settings',[['Back',list]]);
   const cfg=lsGet('cfg');
-  $('#main').innerHTML=`<section><label>Paste firebaseConfig here</label><textarea id="cfg" class="ltr" style="min-height:160px">${cfg?esc(JSON.stringify(cfg,null,1)):''}</textarea><button id="ok">Connect</button></section>
+  $('#main').innerHTML=`<section><label>Seniors (one name per line)</label><textarea id="sn" dir="auto" style="min-height:220px">${esc(SENIORS.join('\n'))}</textarea><button id="snSave">Save names</button></section>
+  <section><label>Paste firebaseConfig here</label><textarea id="cfg" class="ltr" style="min-height:160px">${cfg?esc(JSON.stringify(cfg,null,1)):''}</textarea><button id="ok">Connect</button></section>
   ${cfg?'<section><button id="share">Copy team join link</button> <button class="alt" id="out">Sign out</button></section>':''}`;
+  $('#snSave').onclick=async()=>{
+    SENIORS=[...new Set($('#sn').value.split('\n').map(x=>x.trim()).filter(Boolean))];lsSet('seniors',SENIORS);
+    await store.save('patients/_config',{seniors:SENIORS});alert('Saved')};
   $('#ok').onclick=()=>{
     const t=$('#cfg').value,c={};
     for(const k of ['apiKey','authDomain','projectId','storageBucket','messagingSenderId','appId']){
