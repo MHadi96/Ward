@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0f4c5c">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Neurosurgery Ward</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f2f4f5;color:#14232b}
+header{position:sticky;top:0;background:#0f4c5c;color:#fff;padding:12px;display:flex;gap:8px;align-items:center;z-index:2}
+header h1{font-size:17px;margin:0;flex:1}
+main{padding:12px;max-width:640px;margin:auto;padding-bottom:90px}
+button{font:inherit;border:0;border-radius:8px;padding:10px 14px;background:#0f4c5c;color:#fff}
+header button{background:#ffffff30;padding:6px 10px}
+button.alt{background:#dde5e8;color:#14232b}
+input,textarea,select{font:inherit;width:100%;padding:9px;border:1px solid #c5ced3;border-radius:8px;background:#fff;color:inherit}
+textarea{min-height:64px}
+label{display:block;font-size:13px;margin:8px 0 3px;color:#455a64}
+section{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px}
+h2{font-size:15px;margin:0;color:#0f4c5c;direction:ltr;text-align:left}
+.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.card{background:#fff;border-radius:12px;padding:12px;margin-bottom:8px}
+.card small{display:block;color:#607d8b}
+.med{display:grid;grid-template-columns:2fr 1fr;gap:6px;border-bottom:1px solid #e3e8ea;padding:8px 0}
+.days{font-weight:700;color:#b23a48}
+.chk{display:flex;gap:8px;align-items:center;color:inherit;font-size:15px;direction:ltr;justify-content:flex-start}
+.chk input{width:20px;height:20px;order:0}
+.save{position:fixed;bottom:0;left:0;right:0;padding:10px;background:#fff;box-shadow:0 -2px 8px #0002}
+.save button{width:100%}
+.warn{background:#fff3cd;padding:10px;border-radius:8px;margin-bottom:10px;font-size:14px}
+.ltr{direction:ltr}
+</style>
+</head>
+<body>
+<header><h1 id="title">Patients</h1><span id="actions"></span></header>
+<main id="main"></main>
+<script type="module">
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
+const dayNo=(start,date)=>start?Math.round((Date.parse(date)-Date.parse(start))/864e5)+1:null;
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const lsGet=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
+const lsSet=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+let unsub=[];
+const clear=()=>{unsub.forEach(f=>f());unsub=[]};
+
+/* ---------- storage ---------- */
+function localStore(){
+  const all=()=>lsGet('ward')||{};
+  return {local:true,
+    async get(path){let r;this.watch(path,d=>r=d);return r},
+    watch(path,cb){const p=all();const pre=path+'/';
+      cb(Object.entries(p).filter(([k])=>k.startsWith(pre)&&!k.slice(pre.length).includes('/')).map(([k,v])=>({...v,id:k.slice(pre.length)})));return()=>{}},
+    async save(path,data){const p=all();p[path]=data;lsSet('ward',p)}};
+}
+async function cloudStore(cfg){
+  const base='https://www.gstatic.com/firebasejs/10.12.2/';
+  const [A,Au,F]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-auth.js'),import(base+'firebase-firestore.js')]);
+  const app=A.initializeApp(cfg);
+  const db=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})});
+  const auth=Au.getAuth(app);
+  return {auth,Au,
+    async get(path){const q=await F.getDocs(F.collection(db,path));return q.docs.map(d=>({...d.data(),id:d.id}))},
+    watch(path,cb){return F.onSnapshot(F.collection(db,path),
+      s=>cb(s.docs.map(d=>({...d.data(),id:d.id}))),
+      e=>{$('#main').innerHTML=`<div class="warn">No access or an error occurred: ${esc(e.code)}<br>Add this UID to the members collection:<br><b class="ltr">${esc(auth.currentUser?.uid)}</b></div>`})},
+    save(path,data){const w=F.setDoc(F.doc(db,path),data);
+      w.catch(e=>alert('Not saved: '+e.code));
+      return Promise.resolve()}}; // offline writes are queued and sent later
+}
+let store;
+
+/* ---------- safety alerts: simple fixed rules, a prompt to look, never a clearance ---------- */
+const BLEED=/SDH|EDH|SAH|ICH|IVH|h(a)?emorrhag|h(a)?ematoma|contusion|نزف/i;
+const THIN=/aspirin|asprin|clopidogrel|plavix|warfarin|rivaroxaban|xarelto|apixaban|eliquis|dabigatran|enoxaparin|clexane|heparin|piracetam|nootrop|ibuprofen|diclofenac|voltaren|ketorolac/i;
+const num=v=>{const m=String(v??'').match(/\d+(\.\d+)?/);return m?+m[0]:null};
+function alerts(p,d,prev){
+  const A=[],low=(v,a,b,label,unit='')=>{const n=num(v);if(n!==null&&(n<a||n>b))A.push(`${label} ${n}${unit} is ${n<a?'low':'high'}`)};
+  d=d||{};
+  const meds=(d.meds||[]).filter(m=>m.name&&!m.stop).map(m=>m.name);
+  const hr=num(d.HR),sbp=num(d.BP),rr=num(d.RR);
+  if(hr!==null&&hr<60&&((sbp>=140)||(rr!==null&&rr<=12)||(d.icp||[]).length))A.push('Bradycardia with ICP warning features: rule out raised ICP (Cushing) NOW');
+  low(d.HR,60,120,'HR');low(d.BP,90,179,'Systolic BP');low(d.RR,12,24,'RR');low(d.Temp,36,37.9,'Temp');low(d.SpO2,94,100,'SpO2','%');
+  const g=x=>x&&x.e&&x.v&&x.m?+x.e+(x.v==='T'?0:+x.v)+ +x.m:null;
+  if(g(d)!==null&&d.v!=='T'&&g(d)<=8)A.push(`GCS ${g(d)}: check airway`);
+  if(g(d)!==null&&g(prev)!==null&&(d.v==='T')===(prev.v==='T')&&g(d)<g(prev))A.push(`GCS dropped ${g(prev)} → ${g(d)}`);
+  if(d.reactR==='Fixed'||d.reactL==='Fixed')A.push('Fixed pupil');
+  if(num(d.pupR)!==null&&num(d.pupL)!==null&&Math.abs(num(d.pupR)-num(d.pupL))>=1)A.push('Unequal pupils');
+  low(d.Na,135,145,'Na');low(d.K,3.5,5,'K');low(d.PLT,100,450,'PLT');low(d.Hb,8,18,'Hb');
+  if(num(d.Hb)!==null&&num(prev?.Hb)-num(d.Hb)>=2)A.push('Hb dropped by 2 or more');
+  if(BLEED.test([p.dx,d.radiology].join(' '))){
+    for(const m of meds)if(THIN.test(m))A.push(`${m}: bleeding risk with intracranial haemorrhage, review`);
+    const c=String(p.chronic||'').match(new RegExp(THIN.source,'ig'));if(c)A.push(`Chronic ${c.join(', ')}: confirm it is held`);
+  }
+  if(/penicil|بنسلين/i.test(p.allergies||''))for(const m of meds){
+    if(/penicil|amox|augmentin|ampicil|piperacil|tazocin|cloxacil/i.test(m))A.push(`ALLERGY: ${m} is a penicillin`);
+    else if(/\bcef|ceph|rocephin|claforan|meropenem/i.test(m))A.push(`${m} with penicillin allergy: check reaction history`)}
+  if(hr!==null&&hr<60)for(const m of meds)if(/baclofen|dexmedetomidine|precedex|propranolol|bisoprolol/i.test(m))A.push(`${m} can slow the heart (HR ${hr})`);
+  for(const c of d.consults||[])for(const x of String(c.answer||'').matchAll(/\b(?:stop|hold|discontinue)\s+([A-Za-z]{4,})/gi))
+    for(const m of meds)if(m.toLowerCase().includes(x[1].toLowerCase()))A.push(`${c.branch||'Consult'} advised stopping ${x[1]}, still active`);
+  return A;
+}
+
+/* ---------- summary images ---------- */
+// A block is one patient: a list of [text, style] lines built from the latest saved record.
+function summary(p,d,date,days=[]){
+  const prev=days.filter(x=>x.id<date).sort((a,b)=>b.id.localeCompare(a.id))[0],found=alerts(p,d,prev);
+  const L=[[`${p.name}${p.age?'  ('+p.age+' y)':''}`,'name'],[[p.hospital,p.room,p.senior&&'Senior: '+p.senior].filter(Boolean).join('\u200e  |  \u200e'),'sub']];
+  const head=t=>L.push([t,'head']);
+  if(found.length){L.push(['ALERTS ('+found.length+')','old']);for(const a of found)L.push(['• '+a,'old'])}
+  const add=(k,v)=>{if(v&&String(v).trim())L.push([k+': '+String(v).trim(),'txt'])};
+  if(p.allergies)L.push(['ALLERGY: '+p.allergies,'old']);
+  add('Diagnosis',p.dx);const st=stay(p,date||today());if(st)L.push([st,'sub']);
+  head('— BACKGROUND —');add('History',p.history);add('PMH',p.pmh);add('PSH',p.psh);add('Chronic meds',p.chronic);
+  add('Other specialty problems',p.otherIssues);add('Under senior',p.otherSenior);add('SPECIAL RECOMMENDATIONS',p.recs);
+  if(!d){L.push(['No daily record yet','old']);return L}
+  L.push([`Record: ${date}${date===today()?'':'  (NOT today)'}`,date===today()?'sub':'old']);
+  head('— NEURO & VITALS —');
+  add('GCS',d.e&&d.v&&d.m?(d.v==='T'?`${+d.e + +d.m}T (E${d.e} VT M${d.m})`:`${+d.e + +d.v + +d.m}/15 (E${d.e} V${d.v} M${d.m})`):'');
+  add('Vitals',VITALS.filter(k=>d[k]).map(k=>k+' '+d[k]).join(', '));
+  add('GCS trend',trend(days,date));
+  add('Sedation',[d.sed,d.sedType].filter(Boolean).join(', '));
+  add('Pupils',['R','L'].filter(x=>d['pup'+x]||d['react'+x]).map(x=>`${x} ${d['pup'+x]?d['pup'+x]+'mm':''} ${d['react'+x]||''}`.trim()).join(' | '));
+  add('Power',LIMBS.filter(l=>d[l]).map(l=>l+' '+d[l]+'/5').join(', '));
+  for(const[k,l]of EXAM)add(l,d[k]);
+  add('Sensory',d.sensory);add('Sensory level',d.sensLevel);
+  add('Cranial nerves',[...CN.filter(n=>d['cn'+n]).map(n=>n+': '+d['cn'+n]),d.cnNote].filter(Boolean).join('; '));
+  add('Raised ICP',[...(d.icp||[]),d.icpNote].filter(Boolean).join(', '));
+  head('— INVESTIGATIONS —');add('UOP',d.uop);add('Radiology',d.radiology);
+  for(const[g,ks]of Object.entries(LABS)){add(g,ks.filter(k=>d[k]).map(k=>k+' '+d[k]).join(', '));if(g==='CBC')add('Blood products',d.blood)}
+  add('Others',d.others);add('Sent for',d.sent);
+  head('— TREATMENT & PLAN —');
+  for(const x of d.drains||[]){const n=dayNo(x.start,x.removed||date);add('Drain',[x.type,x.out,n>0&&'Day '+n,x.removed&&'removed '+x.removed].filter(Boolean).join(', '))}
+  add('Wound',d.wound);
+  add('To-do',(d.todos||[]).filter(t=>t.text).map(t=>(t.done?'✓ ':'☐ ')+t.text).join('; '));
+  for(const c of CATS)add(c,(d.meds||[]).filter(m=>m.name&&!m.stop&&(CATS.includes(m.cat)?m.cat:'Others')===c).map(m=>{const n=dayNo(m.start,date);return `${m.name} ${m.dose||''}${n>0?' (Day '+n+')':''}`}).join('; '));
+  for(const c of d.consults||[])add('Consult '+(c.branch||''),[c.reason&&'Reason: '+c.reason,'Answer: '+(c.answer||'pending')].filter(Boolean).join(' | '));
+  add('SENIOR RECOMMENDATIONS',d.seniorRecs);
+  return L;
+}
+const STYLE={title:['bold 40px','#0f4c5c',56],name:['bold 36px','#0f4c5c',50],sub:['26px','#546e7a',38],txt:['28px','#14232b',40],old:['bold 26px','#b23a48',38],head:['bold 28px','#0f4c5c',52]};
+function render(blocks,title){
+  const W=1080,PAD=40,MAX=2400,probe=document.createElement('canvas').getContext('2d'),font=s=>STYLE[s][0]+' system-ui,sans-serif';
+  const wrap=(text,style)=>{probe.font=font(style);const out=[];
+    for(const para of text.split('\n')){let line='';
+      for(const word of para.split(' ')){const t=line?line+' '+word:word;
+        if(probe.measureText(t).width<=W-2*PAD){line=t;continue}
+        if(line)out.push(line);line='';
+        for(const ch of word){if(probe.measureText(line+ch).width>W-2*PAD){out.push(line);line=''}line+=ch}}
+      out.push(line)}
+    return out.map(t=>[t,style])};
+  const pages=[[]];let h=100;
+  for(const b of blocks){
+    const lines=b.flatMap(([t,s])=>wrap(t,s));lines.push(['','gap']);
+    const size=lines.reduce((n,[,s])=>n+(STYLE[s]?.[2]??40),0);
+    if(h+size>MAX&&pages.at(-1).length){pages.push([]);h=100}
+    pages.at(-1).push(...lines);h+=size;
+  }
+  return pages.map((lines,i)=>{
+    const c=document.createElement('canvas');c.width=W;
+    c.height=120+lines.reduce((n,[,s])=>n+(STYLE[s]?.[2]??40),0);
+    const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,W,c.height);
+    let y=0;
+    const put=(t,s)=>{y+=STYLE[s][2];x.font=font(s);x.fillStyle=STYLE[s][1];
+      const rtl=!/[A-Za-z]/.test(t)&&/[\u0590-\u08ff]/.test(t);x.direction=rtl?'rtl':'ltr';x.textAlign=rtl?'right':'left';x.fillText(t,rtl?W-PAD:PAD,y)};
+    put(title+(pages.length>1?`  ${i+1}/${pages.length}`:''),'title');y+=30;
+    for(const[t,s]of lines){if(s==='gap'){x.fillStyle='#c5ced3';x.fillRect(PAD,y+18,W-2*PAD,2);y+=40}else put(t,s)}
+    return c;
+  });
+}
+async function preview(canvases,name){
+  const files=await Promise.all(canvases.map((c,i)=>new Promise(r=>c.toBlob(b=>r(new File([b],`${name}-${i+1}.png`,{type:'image/png'})),'image/png'))));
+  const urls=files.map(f=>URL.createObjectURL(f)),o=document.createElement('div');
+  o.id='preview';o.style.cssText='position:fixed;inset:0;background:#000d;overflow:auto;padding:12px;z-index:9';
+  o.innerHTML='<p><button id="sh">Share / Save</button> <button class="alt" id="x">Close</button></p>'+urls.map(u=>`<img src="${u}" style="width:100%;margin-bottom:8px">`).join('');
+  document.body.append(o);
+  o.querySelector('#x').onclick=()=>{urls.forEach(u=>URL.revokeObjectURL(u));o.remove()};
+  o.querySelector('#sh').onclick=async()=>{
+    if(navigator.canShare?.({files})){try{await navigator.share({files})}catch{}return}
+    urls.forEach((u,i)=>{const a=document.createElement('a');a.href=u;a.download=files[i].name;a.click()})};
+}
+async function wardImage(patients){
+  if(!patients.length)return alert('No patients.');
+  try{
+    const blocks=await Promise.all(patients.map(async p=>{
+      const all=await store.get(`patients/${p.id}/days`);
+      const d=all.filter(x=>x.id<=today()).sort((a,b)=>b.id.localeCompare(a.id))[0];
+      return summary(p,d,d?.id,all)}));
+    await preview(render(blocks,'Ward summary '+today()),'ward-'+today());
+  }catch(e){alert('Could not make the image: '+e.message)}
+}
+
+/* ---------- screens ---------- */
+function header(title,buttons){
+  $('#title').textContent=title;const a=$('#actions');a.innerHTML='';
+  buttons.forEach(([t,f])=>{const b=document.createElement('button');b.textContent=t;b.onclick=f;a.append(b,' ')});
+}
+function list(){
+  clear();
+  header('Patients',[['Settings',settings],['+ Patient',()=>patient({id:uid(),status:'active'},true)]]);
+  $('#main').innerHTML=(store.local?'<div class="warn">Local mode: data is on this phone only. Open Settings to sync.</div>':'')+
+    '<input id="q" placeholder="Search: patient, senior, hospital"><label class="chk"><input type="checkbox" id="dc">Discharged</label><button class="alt" id="img" style="width:100%;margin-bottom:10px">Summary image (listed patients)</button><div id="rows"></div>';
+  let shown=[];
+  let data=[];
+  const draw=()=>{
+    const q=$('#q').value.trim().toLowerCase(),st=$('#dc').checked?'discharged':'active';
+    const rows=data.filter(p=>p.status===st&&[p.name,p.senior,p.hospital,p.dx].join(' ').toLowerCase().includes(q))
+      .sort((a,b)=>(a.hospital||'').localeCompare(b.hospital||'')||(a.name||'').localeCompare(b.name||''));
+    shown=rows;
+    $('#rows').innerHTML=rows.map(p=>`<div class="card" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small class="flag" style="color:#b23a48;font-weight:700"></small><small dir="auto">${esc(p.dx)}</small><small>${esc(stay(p,today()))}</small>${p.allergies?`<small style="color:#b23a48">Allergy: ${esc(p.allergies)}</small>`:''}<small>${esc(p.hospital)} — ${esc(p.room)}</small><small>Senior: ${esc(p.senior)}</small></div>`).join('')||'<p>No patients.</p>';
+    document.querySelectorAll('.card').forEach(c=>{const p=data.find(x=>x.id===c.dataset.id);c.onclick=()=>patient(p);
+      store.get(`patients/${p.id}/days`).then(all=>{const r=all.filter(x=>x.id<=today()).sort((a,b)=>b.id.localeCompare(a.id));
+        const n=alerts(p,r[0],r[1]).length;if(n)c.querySelector('.flag').textContent=`⚠️ ${n} alert${n>1?'s':''}`}).catch(()=>{})});
+  };
+  $('#q').oninput=$('#dc').onchange=draw;
+  $('#img').onclick=()=>wardImage(shown);
+  unsub.push(store.watch('patients',d=>{data=d;if($('#rows'))draw()}));
+}
+
+const BASE=[['allergies','⚠️ Allergies'],['name','Patient name'],['dx','Diagnosis'],['admDate','Admission date'],['opName','Operation'],['opDate','Operation date'],['age','Age'],['senior','Responsible senior'],['hospital','Hospital'],['room','Ward / Bed']];
+const HIST=[['history','Brief history'],['pmh','PMH'],['psh','PSH'],['chronic','Chronic medications'],
+  ['otherIssues','Problems belonging to other specialties'],['otherSenior','Admitted under (senior) for those problems'],['recs','Special recommendations for this patient']];
+const ICP=['Headache','Vomiting','Drop in LOC','Papilledema','Pupil changes','CN VI palsy','Cushing triad','Seizure','Bulging fontanelle'];
+const LABS={CBC:['Hb','WBC','PLT'],RFT:['Urea','Creatinine'],Electrolytes:['Na','K','Cl','Ca','Mg']};
+
+const ROMAN=['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];
+const CATS=['Fluids','Antibiotics','Steroids','Anticonvulsants','ICP-lowering agents','Analgesics','DVT prophylaxis','CNS stimulants','Others'];
+const LIMBS=['RUL','LUL','RLL','LLL'],CN=['I','II','III','IV','VI','V','VII','VIII','IX','X','XI','XII'].sort((a,b)=>ROMAN.indexOf(a)-ROMAN.indexOf(b));
+const EXAM=[['motorTone','Tone'],['motorReflex','Reflexes'],['plantar','Plantar'],['motorNote','Motor notes']];
+const SENS=[['sensory','Findings (modality, side, distribution)'],['sensLevel','Sensory level']];
+
+const stay=(p,date)=>{const a=dayNo(p.admDate,date),o=dayNo(p.opDate,date);
+  return [a>0&&'Admission day '+a,o>0&&'POD '+(o-1)+(p.opName?' ('+p.opName+')':'')].filter(Boolean).join('  |  ')};
+const gcsText=d=>d.e&&d.v&&d.m?(d.v==='T'?`${+d.e + +d.m}T`:`${+d.e + +d.v + +d.m}`):'';
+const trend=(days,date)=>days.filter(d=>d.id<=date&&gcsText(d)).sort((a,b)=>a.id.localeCompare(b.id)).slice(-5).map(d=>d.id.slice(8)+'/'+d.id.slice(5,7)+': '+gcsText(d)).join('  →  ');
+const VITALS=['BP','HR','RR','Temp','SpO2'];
+const field=(k,label,val,area)=>k.endsWith('Date')?`<label>${label}</label><input type="date" data-k="${k}" value="${esc(val)}">`:`<label>${label}</label>`+(area?`<textarea data-k="${k}" dir="auto">${esc(val)}</textarea>`:`<input data-k="${k}" dir="auto" value="${esc(val)}">`);
+const sel=(k,val,opts)=>`<select data-k="${k}"><option value="">—</option>${opts.map(o=>`<option ${String(val)===String(o)?'selected':''}>${o}</option>`).join('')}</select>`;
+
+// New day: keep what carries over, never copy yesterday's measurements as today's.
+const carry=d=>d?{radiology:d.radiology,sent:d.sent,meds:(d.meds||[]).filter(m=>!m.stop),
+  drains:(d.drains||[]).filter(x=>!x.removed).map(x=>({type:x.type,start:x.start})),consults:d.consults||[],todos:(d.todos||[]).filter(t=>!t.done)}:{};
+
+function patient(p,isNew){
+  clear();
+  let date=today(),days=[],dirtyP=false,dirtyD=false,day={};
+  header(isNew?'New patient':p.name,[['Back',()=>{if(!(dirtyP||dirtyD)||confirm('Leave without saving?'))list()}]]);
+  $('#main').innerHTML=`<div id="alert"></div><div id="flags"></div><section id="base"></section>
+  <section><label>Daily record</label><input type="date" id="date" value="${date}"><div id="hist" style="font-size:13px;margin-top:6px"></div></section>
+  <div id="day"></div>
+  ${isNew?'':'<button class="alt" id="pimg">Summary image</button>'}
+  ${isNew?'':`<button class="alt" id="dc">${p.status==='active'?'Discharge patient':'Readmit'}</button>`}
+  <div class="save"><button id="save">Save</button></div>`;
+  const drawBase=()=>{$('#base').innerHTML=BASE.map(([k,l])=>field(k,l,p[k])).join('')+HIST.map(([k,l])=>field(k,l,p[k],1)).join('')};
+  const flags=()=>{const prev=days.filter(d=>d.id<date).sort((a,b)=>b.id.localeCompare(a.id))[0],f=alerts(p,day,prev);
+    $('#flags').innerHTML=f.length?`<div class="warn ltr" style="background:#fde2e4;color:#8d1c2b"><b>⚠️ Alerts (${f.length})</b>${f.map(x=>`<div dir="auto">• ${esc(x)}</div>`).join('')}</div>`:''};
+  const drawDay=()=>{
+    const saved=days.find(d=>d.id===date);
+    const prev=days.filter(d=>d.id<date).sort((a,b)=>b.id.localeCompare(a.id))[0];
+    day=structuredClone(saved||carry(prev));day.meds??=[];
+    $('#hist').innerHTML=(saved?'✅ This day is recorded':'⚪ Not recorded yet')+(days.length?' — Recorded days: '+days.map(d=>d.id).sort().reverse().join(', '):'');
+    $('#day').innerHTML=`
+    <div class="warn" style="background:#e0f0f4">${esc(stay(p,date))||'Add admission / operation dates above'}<br><span class="ltr">GCS trend (saved): ${esc(trend(days,date))||'—'}</span></div>
+    <section><h2>To-do</h2><div id="todos"></div><button class="alt" id="addTodo">+ Task</button></section>
+    <section><h2>Vital signs</h2><div class="grid ltr">${VITALS.map(k=>`<div><label>${k}</label><input data-k="${k}" value="${esc(day[k])}"></div>`).join('')}</div></section>
+    <section><h2>Radiology</h2>${field('radiology','',day.radiology,1)}</section>
+    <section><h2>GCS <span id="gcs"></span></h2><div class="grid ltr">
+      <div><label>E</label>${sel('e',day.e,[4,3,2,1])}</div>
+      <div><label>V</label>${sel('v',day.v,[5,4,3,2,1,'T'])}</div>
+      <div><label>M</label>${sel('m',day.m,[6,5,4,3,2,1])}</div></div>
+      <label>Sedation</label>${sel('sed',day.sed,['No','Yes'])}${field('sedType','Sedation type / rate',day.sedType)}</section>
+    <section><h2>Pupils</h2>${['R','L'].map(x=>`<label class="ltr"><b>${x==='R'?'Right':'Left'}</b></label><div class="grid ltr" style="grid-template-columns:1fr 1fr"><div><label>Size (mm)</label><input data-k="pup${x}" inputmode="decimal" value="${esc(day['pup'+x])}"></div><div><label>Reaction</label>${sel('react'+x,day['react'+x],['Reactive','Sluggish','Fixed'])}</div></div>`).join('')}</section>
+    <section><h2>Motor examination</h2><label>Power (MRC 0-5)</label><div class="grid ltr" style="grid-template-columns:1fr 1fr">${LIMBS.map(l=>`<div><label>${l}</label>${sel(l,day[l],['5','4+','4','4-','3','2','1','0'])}</div>`).join('')}</div>${EXAM.map(([k,l])=>field(k,l,day[k])).join('')}</section>
+    <section><h2>Sensory examination</h2>${SENS.map(([k,l])=>field(k,l,day[k])).join('')}</section>
+    <section><h2>Cranial nerve examination</h2><small>Empty = not examined</small><div class="grid ltr">${CN.map(n=>`<div><label>CN ${n}</label><input data-k="cn${n}" dir="auto" value="${esc(day['cn'+n])}"></div>`).join('')}</div>${field('cnNote','Notes',day.cnNote)}</section>
+    <section><h2>Signs of raised ICP</h2>${ICP.map(s=>`<label class="chk"><input type="checkbox" data-icp="${s}" ${(day.icp||[]).includes(s)?'checked':''}>${s}</label>`).join('')}${field('icpNote','Notes (write "none" if no signs)',day.icpNote)}</section>
+    <section><h2>UOP</h2>${field('uop','Volume and period, e.g. 1800 ml / 24h',day.uop)}</section>
+    <section><h2>Investigations</h2>${Object.entries(LABS).map(([g,ks])=>`<label class="ltr"><b>${g}</b></label><div class="grid ltr">${ks.map(k=>`<div><label>${k}</label><input data-k="${k}" inputmode="decimal" value="${esc(day[k])}">${prev?.[k]?`<small>prev: ${esc(prev[k])}</small>`:''}</div>`).join('')}</div>`+(g==='CBC'?field('blood','Blood / blood products given (type, units, time)',day.blood):'')).join('')}${field('others','Others',day.others,1)}</section>
+    <section><h2>Sent for</h2>${field('sent','',day.sent,1)}</section>
+    <section><h2>Drain</h2><div id="drains"></div><button class="alt" id="addDrain">+ Drain</button></section>
+    <section><h2>Wound</h2>${field('wound','Wound condition (site, clean / discharge / CSF leak...)',day.wound,1)}</section>
+    <section><h2>Treatment</h2>${CATS.map((c,i)=>`<p class="ltr" style="margin:12px 0 0"><b>${c}</b></p><div id="cat${i}"></div><button class="alt" data-add="${i}">+ ${c}</button>`).join('')}</section>
+    <section><h2>Consultations</h2><div id="consults"></div><button class="alt" id="addCon">+ Consultation</button></section>
+    <section><h2>Senior recommendations</h2>${field('seniorRecs','',day.seniorRecs,1)}${prev?.seniorRecs?`<small dir="auto">prev: ${esc(prev.seniorRecs)}</small>`:''}</section>`;
+    day.todos??=[];drawTodos();
+    $('#addTodo').onclick=()=>{day.todos.push({text:'',done:''});dirtyD=true;drawTodos()};
+    day.drains??=[];day.consults??=[];drawDrains();drawConsults();
+    $('#addDrain').onclick=()=>{day.drains.push({type:'',out:'',start:date});dirtyD=true;drawDrains()};
+    $('#addCon').onclick=()=>{day.consults.push({branch:'',reason:'',answer:''});dirtyD=true;drawConsults()};
+    drawMeds();total();
+    document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{day.meds.push({cat:CATS[b.dataset.add],name:'',dose:'',start:date});dirtyD=true;drawMeds()});
+  };
+  const total=()=>{const g=k=>$(`[data-k="${k}"]`).value,e=g('e'),v=g('v'),m=g('m');
+    $('#gcs').textContent=e&&v&&m?(v==='T'?`${+e + +m}T (E${e} VT M${m})`:`${+e + +v + +m}/15`):''};
+  const drawMeds=()=>{
+    CATS.forEach((c,ci)=>{$('#cat'+ci).innerHTML=day.meds.map((m,i)=>{if((CATS.includes(m.cat)?m.cat:'Others')!==c)return '';const n=dayNo(m.start,m.stop&&m.stop<date?m.stop:date);
+      return `<div class="med" data-i="${i}"><input dir="auto" data-m="name" placeholder="Drug name" value="${esc(m.name)}"><input dir="auto" data-m="dose" placeholder="Dose" value="${esc(m.dose)}">
+      <input type="date" data-m="start" value="${esc(m.start)}"><span class="days">${n>0?'Day '+n:'—'}</span>
+      <label class="chk"><input type="checkbox" data-m="stop" ${m.stop?'checked':''}>Stopped</label><button class="alt" data-del>Delete</button></div>`}).join('')});
+    document.querySelectorAll('.med').forEach(row=>{const m=day.meds[row.dataset.i];
+      row.querySelectorAll('[data-m]').forEach(el=>el.onchange=()=>{const k=el.dataset.m;m[k]=k==='stop'?(el.checked?date:''):el.value;dirtyD=true;if(k==='start'||k==='stop')drawMeds()});
+      row.querySelector('[data-del]').onclick=()=>{if(confirm('Delete this medication from this day?')){day.meds.splice(row.dataset.i,1);dirtyD=true;drawMeds()}}});
+  };
+  const listUI=(box,arr,html,redraw)=>{
+    $(box).innerHTML=arr.map((x,i)=>`<div style="border-bottom:1px solid #e3e8ea;padding:8px 0" data-i="${i}">${html(x)}<button class="alt" data-rm>Delete</button></div>`).join('');
+    document.querySelectorAll(box+' [data-i]').forEach(row=>{const x=arr[row.dataset.i];
+      row.querySelectorAll('[data-f]').forEach(el=>{el.oninput=()=>{const k=el.dataset.f;x[k]=el.type==='checkbox'?(el.checked?date:''):el.value;dirtyD=true};
+        if(el.type==='date'||el.type==='checkbox')el.onchange=()=>{el.oninput();redraw()}});
+      row.querySelector('[data-rm]').onclick=()=>{if(confirm('Delete?')){arr.splice(row.dataset.i,1);dirtyD=true;redraw()}}});
+  };
+  const inp=(f,ph,v,type='text')=>`<input data-f="${f}" type="${type}" dir="auto" placeholder="${ph}" value="${esc(v)}" style="margin-bottom:6px">`;
+  const drawTodos=()=>listUI('#todos',day.todos,x=>inp('text','Task (CT follow-up, labs...)',x.text)+`<label class="chk"><input type="checkbox" data-f="done" ${x.done?'checked':''}>Done</label>`,drawTodos);
+  const drawDrains=()=>listUI('#drains',day.drains,x=>{const n=dayNo(x.start,x.removed&&x.removed<date?x.removed:date);
+    return inp('type','Type / site (EVD, subdural...)',x.type)+inp('out','Output and colour (ml / 24h)',x.out)+inp('start','',x.start,'date')+
+    `<span class="days">${n>0?'Day '+n:'—'}</span><label class="chk"><input type="checkbox" data-f="removed" ${x.removed?'checked':''}>Removed</label>`},drawDrains);
+  const drawConsults=()=>listUI('#consults',day.consults,x=>inp('branch','Specialty consulted',x.branch)+inp('reason','Reason for consultation',x.reason)+
+    `<textarea data-f="answer" dir="auto" placeholder="Their answer / advice">${esc(x.answer)}</textarea>`,drawConsults);
+  const changed=()=>{$('#alert').innerHTML='<div class="warn">⚠️ Someone else edited this patient while you were typing. Go back and reopen before saving, or you will overwrite their changes.</div>'};
+  drawBase();drawDay();flags();
+  for(const ev of ['input','change','click'])$('#main')['on'+ev]=()=>setTimeout(()=>$('#flags')&&flags());
+  $('#base').oninput=e=>{p[e.target.dataset.k]=e.target.value;dirtyP=true};
+  $('#day').oninput=e=>{const t=e.target;
+    if(t.dataset.k){day[t.dataset.k]=t.value;dirtyD=true;total()}
+    else if(t.dataset.icp){day.icp=[...document.querySelectorAll('[data-icp]:checked')].map(x=>x.dataset.icp);dirtyD=true}};
+  $('#date').onchange=e=>{if(dirtyD&&!confirm('Change day without saving?')){e.target.value=date;return}date=e.target.value||today();dirtyD=false;drawDay()};
+  if(!isNew){
+    $('#pimg').onclick=()=>{
+      if(dirtyP||dirtyD)return alert('Save first');
+      preview(render([summary(p,days.find(d=>d.id===date),date,days)],'Patient summary'),'patient-'+date)};
+    let first=true;
+    unsub.push(store.watch('patients',all=>{const n=all.find(x=>x.id===p.id);if(!n)return;
+      const same=BASE.concat(HIST,[['status']]).every(([k])=>(n[k]??'')===(p[k]??''));
+      if(dirtyP){if(!first&&!same)changed()}else{p=n;if(!same)drawBase()}first=false}));
+    let seen;
+    unsub.push(store.watch(`patients/${p.id}/days`,d=>{
+      const now=JSON.stringify(d.find(x=>x.id===date)??null);days=d;
+      if(now!==seen){if(dirtyD){if(seen!==undefined)changed()}else drawDay()}seen=now;flags()}));
+    $('#dc').onclick=async()=>{if(!confirm('Are you sure?'))return;p.status=p.status==='active'?'discharged':'active';const{id,...x}=p;await store.save('patients/'+id,x);list()};
+  }
+  $('#save').onclick=async()=>{
+    if(!p.name?.trim())return alert('Enter the patient name');
+    const stamp=new Date().toISOString();
+    if(dirtyP||isNew){const{id,...x}=p;await store.save('patients/'+id,{...x,updatedAt:stamp})}
+    if(dirtyD){const{id,...x}=day;await store.save(`patients/${p.id}/days/${date}`,{...x,updatedAt:stamp})}
+    dirtyP=dirtyD=false;
+    patient(p);
+  };
+}
+
+function settings(){
+  clear();header('Settings',[['Back',list]]);
+  const cfg=lsGet('cfg');
+  $('#main').innerHTML=`<section><label>Paste firebaseConfig here</label><textarea id="cfg" class="ltr" style="min-height:160px">${cfg?esc(JSON.stringify(cfg,null,1)):''}</textarea><button id="ok">Connect</button></section>
+  ${cfg?'<section><button id="share">Copy team join link</button> <button class="alt" id="out">Sign out</button></section>':''}`;
+  $('#ok').onclick=()=>{
+    const t=$('#cfg').value,c={};
+    for(const k of ['apiKey','authDomain','projectId','storageBucket','messagingSenderId','appId']){
+      const m=t.match(new RegExp(k+`["']?\\s*:\\s*["']([^"']+)`));if(m)c[k]=m[1]}
+    if(!c.apiKey||!c.projectId)return alert('Config is incomplete');
+    lsSet('cfg',c);location.reload()};
+  if(cfg){
+    $('#share').onclick=async()=>{const l=location.origin+location.pathname+'#join='+btoa(JSON.stringify(cfg));
+      try{await navigator.clipboard.writeText(l);alert('Copied')}catch{prompt('Copy the link',l)}};
+    $('#out').onclick=async()=>{await store.Au.signOut(store.auth);location.reload()};
+  }
+}
+
+function login(){
+  header('Sign in',[]);
+  $('#main').innerHTML='<section><label>Email</label><input id="em" type="email" class="ltr"><label>Password</label><input id="pw" type="password" class="ltr"><p><button id="in">Sign in</button></p></section>';
+  $('#in').onclick=()=>store.Au.signInWithEmailAndPassword(store.auth,$('#em').value.trim(),$('#pw').value).catch(e=>alert(e.code));
+}
+
+/* ---------- start ---------- */
+if(location.hash.startsWith('#join=')){
+  try{const c=JSON.parse(atob(location.hash.slice(6)));
+    if(confirm('Connect app to database: '+c.projectId+' ?'))lsSet('cfg',c)}catch{}
+  history.replaceState(null,'',location.pathname);
+}
+const cfg=lsGet('cfg');
+if(!cfg){store=localStore();list()}
+else{try{store=await cloudStore(cfg);store.Au.onAuthStateChanged(store.auth,u=>{clear();u?list():login()})}
+  catch(e){header('Error',[['Retry',()=>location.reload()]]);$('#main').innerHTML='<div class="warn">Could not connect. Check your internet.</div>'}}
+</script>
+</body>
+</html>
